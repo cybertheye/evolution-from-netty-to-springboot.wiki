@@ -7,37 +7,47 @@
 
 ## 基于Netty搭建服务端
 
+建立一个类 `MimicTomcatServer`
+
 服务端的模版 ,一般这部分都是套路，都一样的
 
 ```java
-private void run(){  
-    NioEventLoopGroup bossGroup = new NioEventLoopGroup();  
-    NioEventLoopGroup workerGroup = new NioEventLoopGroup();  
-  
-    try{  
-        ServerBootstrap serverBootstrap = new ServerBootstrap();  
-        serverBootstrap  
-                .group(bossGroup,workerGroup)  
-                .channel(NioServerSocketChannel.class)  
-                .option(ChannelOption.SO_BACKLOG, 128)  
-                .childOption(ChannelOption.SO_KEEPALIVE, true)  
-                .childHandler(new ChannelInitializer<SocketChannel>() {  
-                    @Override  
-                    protected void initChannel(SocketChannel socketChannel) throws Exception {  
-                        ChannelPipeline pipeline = socketChannel.pipeline();  
-                        //去add ChannelHandler
-                        //pipeline.addLast(new HttpServerCodec());  
-                    }  
-                });  
-        ChannelFuture cf = serverBootstrap.bind(PORT).sync();  
-  
-        cf.channel().closeFuture().sync();  
-    } catch (InterruptedException e) {  
-        throw new RuntimeException(e);  
-    }finally {  
-        bossGroup.shutdownGracefully();  
-        workerGroup.shutdownGracefully();  
-    }  
+public class MimicTomcatServer{
+	private int port;
+
+	public MimicTomcatServer(int port){
+		this.port = port;
+	}
+
+	private void run(){  
+	    NioEventLoopGroup bossGroup = new NioEventLoopGroup();  
+	    NioEventLoopGroup workerGroup = new NioEventLoopGroup();  
+	  
+	    try{  
+	        ServerBootstrap serverBootstrap = new ServerBootstrap();  
+	        serverBootstrap  
+	                .group(bossGroup,workerGroup)  
+	                .channel(NioServerSocketChannel.class)  
+	                .option(ChannelOption.SO_BACKLOG, 128)  
+	                .childOption(ChannelOption.SO_KEEPALIVE, true)  
+	                .childHandler(new ChannelInitializer<SocketChannel>() {  
+	                    @Override  
+	                    protected void initChannel(SocketChannel socketChannel) throws Exception {  
+	                        ChannelPipeline pipeline = socketChannel.pipeline();  
+	                        //去add ChannelHandler
+	                        //pipeline.addLast(new HttpServerCodec());  
+	                    }  
+	                });  
+	        ChannelFuture cf = serverBootstrap.bind(PORT).sync();  
+	  
+	        cf.channel().closeFuture().sync();  
+	    } catch (InterruptedException e) {  
+	        throw new RuntimeException(e);  
+	    }finally {  
+	        bossGroup.shutdownGracefully();  
+	        workerGroup.shutdownGracefully();  
+	    }  
+	}
 }
 ```
 
@@ -174,6 +184,10 @@ public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception 
 ## 定义我们自己的MTRequest和MTResponse
 MT 是 Mimic-Tomcat的简写
 
+建立一个 `http` 包，我的理解，一个包其实代表一个模块，
+而一个模块，也应该满足，封装的特性，也就是这个模块向外提供的应该是一个接口（或者外观模式）
+通过这个接口来利用这个模块提供的功能。
+
 定义一下 `MTResponse` 的接口
 暂时只定义一个 write 方法，用于写回给前端数据
 ```java
@@ -239,6 +253,14 @@ public class HttpMTResponse{
 }
 ```
 
+---
+
+**为了使浏览器支持中文，**
+`headers.set(HttpHeaderNames.CONTENT_TYPE,"text/plain;charset=utf-8");`  
+这里需要 `charset=utf-8`
+
+---
+
 
 先测试一下，
 
@@ -288,7 +310,7 @@ public class HttpMTRequest implements MTRequest{
 public class HttpRequestProxy {  
   
     private HttpRequest httpRequest;  
-
+	//用工厂 去生成实例对象，所以这个访问权限限制为 包权限
     HttpRequestProxy(HttpRequest httpRequest) {  
         this.httpRequest = httpRequest;  
     }  
@@ -302,6 +324,7 @@ public class HttpRequestProxy {
             public Object intercept(Object obj, Method method, Object[] args, MethodProxy proxy) throws Throwable {  
 		        //转调 httpRequest相应的方法
 		         Method method0 = httpRequest.getClass().getMethod(method.getName(),method.getParameterTypes());
+		         method0.setAccessible(true);
 		         Object result = method0.invoke(httpRequest,args);
 		         return result;
         });  
@@ -314,8 +337,20 @@ public class HttpRequestProxy {
 因为 每来一个请求，这个 `httpRequest` 都是不一样的，所以这里其实 这个 `Proxy` 也不是单例的，
 也就是说，每来一个请求，都要生成一个 `HttpRequestProxy`
 
-因此，再写一个 工厂模式 去创造对象
+因此，再写一个 `简单工厂模式` 去创造对象
 
+这里的 `HttpRequestProxyFactory` 不需要实例化，所以将 构造函数私有化
+
+```java
+public class HttpRequestProxyFactory {  
+    private HttpRequestProxyFactory(){}  
+  
+  
+    public static HttpRequestProxy createProxy(HttpRequest request){  
+        return new HttpRequestProxy(request);  
+    }  
+}
+```
 
 
 # 实现Servlet功能
@@ -366,45 +401,700 @@ public abstract class MimicServlet implements Servlet{
 这个抽象类实现了 service 方法，这里定义了一层逻辑，就是将方法分类转调
 这里暂时留了两个 钩子方法 get和post ，供子类继承去实现。
 
-## 实现管理所有的Servlet
+那 其他人在使用我们这个框架 的时候，只要继承这个 `MimicServlet` ，然后重写 `doPost`, `doGet` 方法就可以了
 
-### 定义一个ServletMananger接口
+```java
+public class FirstServlet extends MimicServlet {  
+  
+    @Override  
+    protected void doPost(MTRequest req, MTResponse response) {  
+  
+    }  
+  
+    @Override  
+    protected void doGet(MTRequest req, MTResponse response) throws UnsupportedEncodingException {  
+        response.writeAndFlush("inside /hello/*");  
+    }  
+}
+```
 
 
+### 定义两个默认的 Servlet
 
-### 引入Singleton单例模式实现ServletManagerImpl类
+```java
+public class DefaultMimicServlet extends MimicServlet{  
+  
+    @Override  
+    public void doGet(HttpMTRequest request, HttpMTResponse response) throws Exception {  
+        response.write("this default servlet. it means servlet path resolving is in trouble if you get this");  
+    }  
+  
+    @Override  
+    public void doPost(HttpMTRequest request, HttpMTResponse response) throws Exception {  
+        this.doGet(request,response);  
+    }  
+}
+```
 
-### 引入Factory工厂模式创建ServletManagerImpl类
-
+```java
+public class ErrorMimicServlet extends MimicServlet{  
+    @Override  
+    public void doGet(HttpMTRequest request, HttpMTResponse response) throws Exception {  
+        response.write("Errro");  
+    }  
+  
+    @Override  
+    public void doPost(HttpMTRequest request, HttpMTResponse response) throws Exception {  
+        response.write("Errro");  
+    }  
+}
+```
 ## 初始化用户定义的Servlet
 
-### 定义@WebServlet注解
+接下来我们需要 实现 `ServletManager` 这个角色，这个角色是去管理所有的 `Servlet`，类似 `Spring` 容器的角色，所以在这之前，**我们需要告诉它，要去 管理哪个路径下的，哪些 类**
 
-### 定义@WebMimicTomcatScanPackage注解
+那么通常在 `Tomcat` 开发中，一种方式是会通过 `xml` 配置信息来告诉 `Tomcat` 要管理哪些 `Servlet` 
+
+```xml
+<servlet>  
+    <servlet-name>helloServlet</servlet-name>  
+    <servlet-class>xyz.cybertheye.controller.HelloServlet</servlet-class>  
+</servlet>  
+<servlet-mapping>  
+    <servlet-name>helloServlet</servlet-name>  
+    <url-pattern>/hello/*</url-pattern>  
+</servlet-mapping>
+```
+
+但还有一种方式是 通过注解 `@WebServlet` 
+
+```java
+@WebServlet(  
+        urlPatterns = {"/init"},  
+        loadOnStartup = 1,  
+        initParams = {  
+                @WebInitParam(name = "cy",value = "yeah")  
+        }  
+)  
+public class CyeServlet extends HttpServlet {
+```
+
+这里我们模拟使用 `@WebServlet` 来标记一个类是一个 `Servlet` 已经对这个 `Servlet` 进行配置
+### 定义`@WebServlet`注解
+
+```java
+@Retention(RetentionPolicy.RUNTIME)  
+@Target(ElementType.TYPE)  
+public @interface WebServlet {  
+    String[] value() default "";  
+}
+```
+
+这里先只定义一个 `value()` 属性，用来表示 Servlet 处理的路径 也就是xml配置中 `servlet-mapping`的作用。
+### 定义`@WebMimicTomcatScanPackage`注解
+
+在 `Tomcat` 中，它是怎么发现 `Servlet` 的呢？是它有一个固定的扫描路径
+就是 `WEB-INF/classes`，把 编译好的 `java` 字节码文件，放在这个路径下面，同时这个路径下面也放着
+`web.xml`（如果通过xml配置），`Tomcat` 会 去读取 xml 配置，将配置中申明的 `Servlet` 给实例化并建立映射管理起来。
+![](https://s2.loli.net/2023/11/06/hrdQus3C4SgmFyY.png)
+
+但是这里，我们模仿一下 `springboot` 的方式，用一个注解在启动 `Mimic-Tomcat` 的时候，指定路径
+
+定义这个注解
+```java
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.TYPE)
+public @interface WebMimicTomcatScanPackage {
+	// 扫描路径
+    String[] value() default "";
+}
+```
+
+**其实不管方式是怎么样的，目的就是知道 `Servlet类` 在哪**
+
+```java
+@WebMimicTomcatScanPackage  
+public class StartUp {  
+	//....
+}
+```
+
+这里如果  `@WebMimicTomcatScanPackage` 没有值，那么就默认这个参数 `StartUp.class` ，的同级目录下面去扫描，`跟Springboot` 一样
+
+![](https://s2.loli.net/2023/11/06/uMNYOB9GeqoxfEC.png)
+
+比如这里就会去扫描 `project` 下面的所有文件
+
+## 实现管理所有的Servlet
+
+### 定义一个 `ServletMananger` 接口
+
+这个 ServletManager接口是对外部模块提供的。
+
+**因为后面涉及到 我们将前端发过来的请求交给哪个 `Servlet` ，所以我们需要知道有哪些 映射路径，以及获取 对应的 `Servlet`，那这些能力都是 `ServletManager` 这里提供的**
+
+
+```java
+public interface ServletManager {  
+    /**  
+     * 根据特定的 uri路径去获取对应的 Servlet  
+     * @param uri  
+     * @return  
+     */    
+     Servlet getSpecifedServlet(String uri);  
+  
+  
+    /**  
+     * 获取所有的 能处理的 映射路径  
+     * @return  
+     */    
+     Set<String> getAllRequestUri();  
+}
+```
+
+先暂时定义这些，后面用到再补充
+### 引入Singleton单例模式实现 `ServletManagerImpl` 类 - 重要
+
+`ServletManager`的实现类全局只有一个实例，这是无须多言的，所以这里使用一个单例模式
+
+我是用 静态内部类的写法 （不要问我为什么，我就是拍脑袋写的）
+```java
+public class ServletManagerImpl implements ServletManager{  
+    private ServletManagerImpl(){
+	    preInit();
+	    scan();
+    }  
+	private String[] scanPackages;
+	
+    private static class ServletManagerImplHolder{  
+        static ServletManagerImpl instance = new ServletManagerImpl();  
+    }  
+    static ServletManager getInstance(String[] scanPackages){  
+        ServletManagerImpl impl =  ServletManagerImplHolder.instance;
+        impl.setScanPackages(scanPackages);  
+        return impl;  
+    }
+
+	////////
+	// servlet 映射关系
+	private Map<String,Servlet> servletMapping;  
+  
+	private Map<String, Servlet> getServletMapping() {
+		//懒加载  
+	    if(servletMapping == null){  
+	        servletMapping = new HashMap<>();  
+	    }  
+	    return servletMapping;  
+	}
+	
+		 	
+	private void preInit(){
+		this.getServletMapping().put("default",new DefaultMimicServlet());  
+		this.getServletMapping().put("error",new ErrorMimicServlet()); 
+	}
+
+	private void scan(){
+		//遍历 scanPackages 路径，找到所有的Servlet
+	}
+}
+```
+
+---
+Bug 记录
+上面这样的写，有一个 🐞bug
+
+![](https://s2.loli.net/2023/11/06/JtqQ9IW6HP1NEkn.png)
+
+问题有点类似 死锁
+```java
+    private ServletManagerImpl(){
+	    preInit();
+	    scan();
+    }  
+	private String[] scanPackages;
+	
+    private static class ServletManagerImplHolder{  
+        static ServletManagerImpl instance = new ServletManagerImpl();  
+    }  
+    static ServletManager getInstance(String[] scanPackages){  
+        ServletManagerImpl impl =  ServletManagerImplHolder.instance;
+        impl.setScanPackages(scanPackages);  
+        return impl;  
+    }
+```
+
+因为用了 静态内部类的 单例模式，这个单例是在执行到
+`ServletManagerImpl impl =  ServletManagerImplHolder.instance;` 这句代码的时候生成，
+这句代码会触发 `new ServletManagerImpl();  `
+而这时候的构造函数是这么写的
+
+```java
+    private ServletManagerImpl(){
+	    preInit();
+	    scan();
+    } 
+```
+
+**执行 `scan()` 方法 的时候 会用到 `scanPackages` ，而这个成员变量的赋值，此时还没有执行到！！！
+所以会出现 空指针异常**
+
+修改：
+```java
+    private ServletManagerImpl(){}
+    //....  
+    static ServletManager getInstance(String[] scanPackages){  
+        ServletManagerImpl impl =  ServletManagerImplHolder.instance;
+        impl.setScanPackages(scanPackages);  
+        impl.preInit();
+        impl.scan();
+        return impl;  
+    }
+```
+
+---
+
+`scan` 方法的逻辑里面就需要将 扫描路径下面的所有 `Servlet` 实例化 并保存起来，
+这里暂时没有引入 `loadOnStartup` 以及懒加载的概念，就是一开始就全弄好。
+
+因为，如果懒加载的话，我们是必须需要一个地方，保存所有的 `Class` 对象，这一步骤，`放在后面和Filter`，`Listener` 一起
+
+因为要反射，所以要获取 class名，思路是通过 `File` 文件获取路径下的文件名，然后看是不是 `Servlet`，如果是的话，那就实例化放入一个 `map` 中保存起来。
+
+```java
+private void scan() {
+	//扫描所有这个路径下面的
+	try {
+		for (String packagePath : scanPackages) {
+			//预处理
+			String path = packagePath.replaceAll("\\.", "/");
+			scanSinglePath(path, packagePath);
+		}
+	} catch (IOException e) {
+		throw new RuntimeException(e);
+	} catch (ClassNotFoundException e) {
+		throw new RuntimeException(e);
+	} catch (InstantiationException e) {
+		throw new RuntimeException(e);
+	} catch (IllegalAccessException e) {
+		throw new RuntimeException(e);
+	}
+}
+
+private void scanSinglePath(String path, String packagePath) throws IOException, ClassNotFoundException, InstantiationException, IllegalAccessException {  
+    //如何扫描加载一个路径下的所有类  
+    //path的样子是怎么样的，path从哪里来， @WebServlet（"xxx.xxx")  
+    Enumeration<URL> systemResources = ClassLoader.getSystemResources(path);  
+    while (systemResources.hasMoreElements()) {  
+        URL url = systemResources.nextElement();  
+        File file = new File(url.getFile());  
+		//通过遍历 文件，获取文件名
+        for (String fileName : file.list()) {  
+            if (fileName.endsWith(".class")) {  
+                String clazzName = packagePath + "." + fileName.replace(".class", "");  
+                //反射去实例化
+                Class<?> clazz = Class.forName(clazzName);  
+                WebServlet webServletAnno = clazz.getAnnotation(WebServlet.class);  
+                if (Servlet.class.isAssignableFrom(clazz) && webServletAnno != null) {  
+                    for (String requestPath : webServletAnno.value()) {  
+                        servletMapping.put(requestPath, (MimicServlet) clazz.newInstance());  
+                    }  
+                }  
+            }  
+        }  
+    }  
+}
+
+```
+
+---
+
+说一下 java里面的类似这样的 `regex`
+
+```java
+public String replaceAll(String regex, String replacement)
+```
+
+但是注意的是，虽然这里面的`regex` 参数代表我们要写一个正则表达式，但是这并不意味着，就直接写一个正则表达式，
+因为这是在java里面，这里要的是一个字符串，
+而如果直接写一个正则表达式比如 `\w`
+**在 Java 的字符串里,反斜杠"\”是一个转义字符,它可以用来表示一些特殊字符,比如:\n表示换行,\t表示制表符等。**
+那这时候这个“正则表达式” 其实就失效了
+
+所以为了不让转义，需要再加一个反斜杠，`\\w`
+
+那么在解析的时候，`\\`解析成`\`,然后再`\w`，解析成正则表达式
+
+`\\.`同理，`.`在正则表达式里面有特殊的含义，如果就想匹配 `.` 那么需要 `\.` ,而因为上面的道理，在java 字符串中要写 `\\.`
+
+---
+
+
+然后实现接口的两个方法
+
+```java
+    /**  
+     * 根据特定的 uri路径去获取对应的 Servlet  
+     * @param uri  
+     * @return  
+     */    
+     Servlet getSpecifedServlet(String uri){
+	     return servletMapping.get(uri);
+     }  
+  
+  
+    /**  
+     * 获取所有的 能处理的 映射路径  
+     * @return  
+     */    
+     Set<String> getAllRequestUri(){
+	     return servletMapping.keySet();
+     }  
+```
+### 修改 `MimicTomcatServer`类
+
+那这个 `ServletManagerImpl` 是需要外界传入一个 扫描路径，这个扫描路径来自 `@WebMimicTomcatScanPackage` 这个注解的值
+
+那么修改一下 `MimicTomcatServer` , 我们需要一个地方将启动类的信息传过来，
+
+注意，因为 `WebMimicTomcatScanPackage` 注解的 `value()` 值类型是 `String[]`
+
+```java
+@Retention(RetentionPolicy.RUNTIME)  
+@Target(ElementType.TYPE)  
+public @interface WebMimicTomcatScanPackage {  
+    // 扫描路径  
+    String[] value() default "";  
+}
+```
+
+**那么如果它没有写值的话 比如就一个 `@WebMimicTomcatScanPackage`
+那么此时这个 `value()` 值 是 一个 String数组，但是只有一个长度，而且，`String[0]=""**`
+
+```java
+public class MimicTomcatServer{
+	//...
+
+	private ServletManager servletManager;
+
+	public void start(Class<?> clazz){
+		//....
+		WebMimicTomcatScanPackage scanPackageAnno = clazz.getAnnotation(WebMimicTomcatScanPackage.class);
+		String[] scanPackages = scanPackageAnno.value();
+		if(scanPackages.length == 1 && scanPackages[0].equals("")){  
+		    String clazzName = clazz.getName();  
+		    //com.example.StartUp --> com.example
+		    String packagePath = clazzName.substring(0, clazzName.lastIndexOf("."));  
+		    scanPackages[0] = packagePath;  
+		}
+		// scanPackages用来实例化一个 ServletManager
+		//...
+	}
+	//...
+}
+```
+这样，在启动类的地方，给这个 `start` 方法传参就可以了
+```java
+@WebMimicTomcatScanPackage  
+public class StartUp {  
+    public static void main(String[] args) {  
+        new MimicTomcatServer(9999).start(StartUp.class);  
+    }  
+}
+```
+
+### 引入Factory工厂模式创建 `ServletManagerImpl` 类
+
+为了 对外隐蔽这个 `ServletManangerImpl` 类，我们用一个 工厂 去生成 这个 `ServletManangerImpl`
+同时，如果有其他的 `ServletManager` 实现，可以在这个工厂里去做切换
+
+```java
+public class ServletManagerFactory {
+    private ServletManagerFactory(){}
+	//缓存一个实例
+    private static ServletManager servletManager;
+    public static ServletManager getInstance(String[] scanPackages){
+        if(servletManager ==null){
+            servletManager=ServletManagerImpl.getInstance(scanPackages);
+        }
+        return servletManager;
+    }
+}
+```
 
 ### 初始化的时机以及利用反射去创建实例
 
+![](https://s2.loli.net/2023/11/06/24lOzwdFhNmgp7Q.png)
+
 ## 分发用户请求
+
+因为现在我们有了 `ServletManager`，那么我们接下来要做的就是去**实现将 请求路由给哪个 Servlet处理**
+
+首先在哪里路由，在 `Netty` 的 `DefaultMimicTomcatChannelHandler` 中的 `channelRead`方法中
+
+```java
+@Override  
+public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {  
+    HttpRequest request = (HttpRequest) msg;  
+    // ex /hello/a/b
+    String uri = request.uri(); 
+	
+	//对uri进行路由
+}
+```
+
+
+因为我们需要用到 `ServletManager`，所以可以通过构造函数赋值给 `DefaultMimicTomcatChannelHandler`
+
+```java
+public class DefaultMimicTomcatChannelHandler extends ChannelInboundHandlerAdapter {
+	private ServletManager servletManager;
+	public DefaultMimicTomcatChannelHandler(ServletManager servletManager){
+		this.servletManager = servletManager;
+	}
+	//...
+}
+```
+
+然后在 `MimicTomcatServer` 中的 `Netty` client中去传入
+
+`pipeline.addLast(new DefaultMimicTomcatChannelHandler(servletManager);`
+
 
 ### 引入Strategy策略模式表示分发算法
 
+这里是用一个策略模式，这样，切换分发算法，就比较方便
+先定义一个接口
+```java
+public interface RouteStrategy {  
+	//给定一个uri，返回一个处理这个uri的Servlet
+    Servlet route(String uri);  
+}
+```
+
+有了这个接口后，可以把主流程搭建起来了
+
+```java
+@Override  
+public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {  
+    HttpRequest request = (HttpRequest) msg;  
+    // ex /hello/a/b
+    String uri = request.uri(); 
+	
+	//对uri进行路由
+	RouteStrategy routeStrategy = null; //先不要管这个实例
+	Servlet servlet = routeStrategy.route(uri);
+
+	//掉用service方法，最终调用到用户写的doGet/doPost方法
+	servlet.service(new HttpMTRequestProxy(request).createProxy(), new HttpMTResponse(ctx));
+}
+```
+
 ### 实现一个自定义的分发算法
+
+
+这里我实现的是一个最大匹配
+
+比如 请求是 `/hello/a`
+
+而目前 `Servlet` 的可以处理的有
+```
+/hello/a/b/*  
+/hello/a/b     
+/hello/a/*     
+/hello/a     
+/hello/*  
+```
+
+那么 匹配到 `/hello/a`
+
+如果是 `/hello/a/c` 匹配到 `/hello/a/*`
+
+如果都没有，那么用 `DefaultMimicServlet` 去处理
+
+```java
+public class RouteMaxMatchStrategy implements RouteStrategy {  
+  
+    private ServletManager servletManager;  
+  
+    public RouteMaxMatchStrategy(ServletManager servletManager) {  
+        this.servletManager = servletManager;  
+    }  
+  
+    /**  
+     * 请求是：/hello/a     
+     *     
+     * 目前有  
+     * /hello/a/b/*  
+     * /hello/a/b     
+     * /hello/a/*     
+     * /hello/a     
+     * /hello/*     
+     * /*     
+     * @param targetUri  
+     * @return  
+     */    @Override  
+    public Servlet route(String targetUri) {  
+          
+        String matchUri=null;  
+        Servlet target = null;  
+  
+        Set<String> allURI = servletManager.getAllRequestUri();  
+  
+        char[] chars = targetUri.toCharArray(); 
+        //对比两次，先匹配 xxx/* ,然后再匹配 xxx，因为后者是精确匹配 
+        for(int index = 0; index < chars.length;){  
+		    
+            String matcher = null;  
+            if(chars[index] == '/'){  
+                matcher = targetUri.substring(0, index+1) + "*";  
+                if(allURI.contains(matcher)){  
+                    matchUri = matcher;  
+                }  
+            }  
+              
+            index = tillNextSlash(index+1,chars);  
+  
+            matcher = targetUri.substring(0, index);  
+              
+            if(allURI.contains(matcher)){  
+                matchUri = matcher;  
+            }  
+  
+        }  
+  
+        if(matchUri==null){  
+            target = servletManager.getSpecifedServlet("default");  
+        }else{  
+            target = servletManager.getSpecifedServlet(matchUri);  
+        }  
+        return target;  
+    }  
+  
+    private int tillNextSlash(int i, char[] chars) {  
+        for(;i<chars.length && Character.isAlphabetic(chars[i]) ; i++){}  
+        return i;  
+    }  
+}
+```
 
 ## 测试Servlet模块功能
 
+在 test包下，编写 
+
+```java
+@WebServlet("/hello/a/b")  
+public class FirstServlet extends MimicServlet {  
+  
+    @Override  
+    protected void doPost(MTRequest req, MTResponse response) {  
+    }  
+    @Override  
+    protected void doGet(MTRequest req, MTResponse response) throws UnsupportedEncodingException {  
+        response.writeAndFlush("在这 /hello/a/b");  
+    }  
+}
+```
+
+同理，在多弄几个
+
+![](https://s2.loli.net/2023/11/06/PLft1B2A7ynzcMF.png)
+
+然后打断点查看 `ServletManager` 
+![](https://s2.loli.net/2023/11/06/WdRihnucVZjHpFK.png)
+
+可以看到都扫描到了。
+
+![](https://s2.loli.net/2023/11/06/RD4LTWJONySs9l3.png)
+
+
+## 目前的时序图
+
+![](https://s2.loli.net/2023/11/06/DOcKdwo7mCWvbzG.png)
+
+
 # 实现Filter功能
 
+![](https://s2.loli.net/2023/11/06/eGWtLR9c1auVlUi.png)
+
+
+todo 什么是Filter
+
 ## 统一Filter的行为
+
+定义接口
+
+```java
+public interface Filter {  
+    boolean doFilter(MTRequest request, MTResponse response) throws UnsupportedEncodingException;  
+}
+```
 
 ## 实现管理用户定义的Filter
 
 ### 定义@WebFilter注解
 
+每个Filter 其实也有对应的 处理 uri 映射
+
+```java
+@Retention(RetentionPolicy.RUNTIME)  
+@Target(ElementType.TYPE)  
+public @interface WebFilter {  
+    String[] value() default "";  
+}
+```
+
+但是与 `Servlet` 的区别是
+
+![](https://s2.loli.net/2023/11/06/N2Bn7fXMVFZHg15.png)
 ### 定义ComponentScanner接口
 
-### 重写ServletManagerImpl类并剥离扫描功能
+因为这时候要加入 `Filter` 了，跟扫描 `Servlet` 一样，后面增加的 `Listener` 也一样
 
-### 定义FilterManager接口
+![](https://s2.loli.net/2023/11/06/5NSyRC4p8TcsJ9E.png)
+
+那么这时候，可以定义一个 `ComponentScanner接口` 来统一做扫描的事情，一次性把 `Servlet` `Filter` `Listener` 都解析出来，然后，后续 Servlet模块，Filter模块，Listener模块，再按需调用接口就行了
+
+![](https://s2.loli.net/2023/11/06/ofHJgETzt1psrmv.png)
+
+
+```java
+public interface ComponentScanner {  
+  
+    /**  
+     * 获取到所有的WebListener的类名  
+     * @return  
+     */    
+     List<String> getWebListenerComponents();  
+  
+  
+    /**  
+     * 一对多  
+     * 获取到所有的WebServlet的类名  
+     * @return /* -> servletName  
+     */    
+     Map<String, String> getWebServletComponents();  
+  
+  
+    /**  
+     * 多对多  
+     * 获取到所有的WebFilter的类名以及映射关系  
+     * @return {/*,/a} ->  filterName  
+     */    
+     Map<String,Set<String>> getWebFilterComponents();  
+  
+}
+```
+### 重写`ServletManagerImpl`类并剥离扫描功能
+
+因为有了 `ComponentScanner` 接口
+
+那么
+
+### 实现 `WebComponentScanner` 实现类
+
+### 定义`FilterManager`接口并实现`FilterManagerImpl`实现类
+
+
 
 ## 实现Filter的链式调用
 
