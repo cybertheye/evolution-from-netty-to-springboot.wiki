@@ -1088,82 +1088,1133 @@ public interface ComponentScanner {
 
 因为有了 `ComponentScanner` 接口
 
-那么
+那么 `ServletManagerImpl` 不需要 传入 `scanPackages`了，直接传入 一个 `ComponentScanner` 就可以了
+
+```java
+public class ServletManagerImpl implements ServletManager{  
+    private ServletManagerImpl(){}  
+  
+    private ComponentScanner provider;  
+  
+    private static class ServletManagerImplHolder{  
+        static ServletManagerImpl instance = new ServletManagerImpl();  
+    }  
+    static ServletManager getInstance(ComponentScanner provider){  
+        ServletManagerImpl impl =  ServletManagerImplHolder.instance;  
+        //impl.setScanPackages(scanPackages);  
+        impl.setProvider(provider);  
+        impl.preInit(); 
+        //impl.scan(); 
+        return impl;  
+    }
+```
+
+然后 `scan()` 方法挪到 `ComponentScanner` 的实现类中
+
+而因为 `uri 映射关系` 在这个 `ComponentScanner` 里面, `<uri,类名>` 
+我们可以将 `ServletManagerImpl`中的 `servletMapping` 改为 保存的是`<类名,Servlet>` 
+这样我们就可以加入懒加载功能，
+
+```java
+ /**  
+ * clazzName - Servlet 
+ * 
+ */
+ private Map<String,Servlet> servletMapping;
+```
+
+**具体思路就是 在 `public Servlet getSpecifedServlet(String uri)` 调用这个方法的时候，`说明这个Servlet` 被需要了，那么如果没有实例化，这时候去实例化**
+
+```java
+@Override  
+public Servlet getSpecifedServlet(String uri) {  
+    Map<String, String> webServletComponents = provider.getWebServletComponents(); 
+    //通过 uri 获取 Servlet类名 
+    String clazzName = webServletComponents.get(uri);  
+    Servlet ret = null;  
+    try {  
+        if (!servletMapping.containsKey(clazzName)) {  
+            Class<?> clazz = Class.forName(clazzName);  
+            Servlet instance = (Servlet)clazz.newInstance();  
+
+            servletMapping.put(clazzName,instance);  
+        }  
+  
+        ret = servletMapping.get(clazzName);  
+  
+    } catch (ClassNotFoundException e) {  
+        throw new RuntimeException(e);  
+    } catch (InstantiationException e) {  
+        throw new RuntimeException(e);  
+    } catch (IllegalAccessException e) {  
+        throw new RuntimeException(e);  
+    }  
+  
+    return ret;  
+}
+
+
+@Override  
+public Set<String> getAllRequestUri() {  
+    Map<String, String> webServletComponents = getProvider().getWebServletComponents();  
+    return webServletComponents.keySet();  
+}
+```
+
+---
+### 修改 `DefaultMimicTomcatChannelHandler`
+
+将 `ComponentScanner` 作为成员变量传入进去
+
+```java
+public class DefaultMimicTomcatChannelHandler extends ChannelInboundHandlerAdapter {  
+  
+    private ComponentScanner scanner;  
+    
+    public DefaultMimicTomcatChannelHandler(ComponentScanner scannert) {  
+        this.scanner = scanner;  
+        
+    }
+```
+
+---
+
+### 此时 `Serlvet` 初始化的时机
+
+此前我们是把路径传给 `ServletManager`，然后在对象初始化的时候，直接去扫描路径，然后把 `Servlet` 给初始化 并用一个 `Map` 管理起来
+
+**那现在扫描工作交给了 `ComponentScanner` 之后， `Servlet` 初始化的时机其实是延后到了 `取这个特定的Servlet` 处理请求，那什么地方要去取这个 `Servlet`，是在 `Route` 分发算法中。**
+
+```java
+public interface RouteStrategy {  
+    Servlet route(String uri);  
+}
+```
+
+**只是之前这会去取的时候是已经实例化好的对象，而现在是在用到的时候才去实例化**
+
+---
+
 
 ### 实现 `WebComponentScanner` 实现类
 
+```java
+public class WebComponentScanner{
+	private List<String> webListenerComponents = new ArrayList<>();  
+	private Map<String, String> webServletComponents = new HashMap<>();  
+	private Map<String, Set<String>> webFilterComponents = new HashMap<>();
+	@override
+	public List<String> getWebListenerComponents() {  
+	    return this.webListenerComponents;  
+	}  
+  
+	@Override  
+	public Map<String, String> getWebServletComponents() {  
+	    return this.webServletComponents;  
+	}  
+	  
+	@Override  
+	public Map<String, Set<String>> getWebFilterComponents() {  
+	    return this.webFilterComponents;  
+	}
+
+	private String[] scanPackages;  
+	  
+	public WebComponentScanner(String[] scanPackages) {  
+	    this.scanPackages = scanPackages;  
+	    scan();  
+	}
+	//....
+}
+```
+
+
+`scan()` 方法
+
+```java
+private void scan() {  
+    try {  
+        for (String scanPackage : scanPackages) {  
+            scanSingle(scanPackage);  
+        }  
+    } catch (IOException e) {  
+        throw new RuntimeException(e);  
+    } catch (URISyntaxException e) {  
+        throw new RuntimeException(e);  
+    } catch (ClassNotFoundException e) {  
+        throw new RuntimeException(e);  
+    } catch (InstantiationException e) {  
+        throw new RuntimeException(e);  
+    } catch (IllegalAccessException e) {  
+        throw new RuntimeException(e);  
+    }  
+}
+```
+
+`scanSingle()`方法
+
+```java
+private void scanSingle(String scanPackage) throws IOException, URISyntaxException, ClassNotFoundException, InstantiationException, IllegalAccessException {  
+    String scanPath = scanPackage.replaceAll("\\.", "/");  
+    URL systemResources = ClassLoader.getSystemResource(scanPath);  
+    URI resourceUri = systemResources.toURI();  
+    File file = new File(resourceUri);  
+    iterateScan(file, scanPackage);  
+}
+```
+
+`iterateScan`方法是一个递归函数，**用来支持包里面嵌套包**,
+
+![](https://s2.loli.net/2023/11/06/PyF1IOLo4N8eBuE.png)
+
+**之所以要用递归，是因为要拼接路径**
+
+在这个方法里，除了要处理 `Servlet`，还要同时处理 `Filter`， `Listener`
+
+```java
+private void iterateScan(File file, String scanPackage) throws ClassNotFoundException, InstantiationException, IllegalAccessException {  
+    for (File listFile : file.listFiles()) {  
+        if (listFile.isDirectory()) {  
+	        //拼接下一级路径
+            iterateScan(listFile, scanPackage + "." + listFile.getName());  
+        } else {  
+            String fileName = listFile.getName();  
+            if (fileName.endsWith(".class")) {  
+                //拼接全限定类名  
+                Class<?> clazz = Class.forName(scanPackage + "." + fileName.split("\\.")[0]);  
+
+				//处理三个注解
+                WebServlet webServletAnno = clazz.getAnnotation(WebServlet.class);  
+                WebFilter webFilterAnno = clazz.getAnnotation(WebFilter.class);  
+                WebListener webListenerAnno = clazz.getAnnotation(WebListener.class);  
+                //value放的是类名
+                if (webServletAnno != null) {  
+                    String[] uris = webServletAnno.value();  
+                    for (String uri : uris) {  
+                        webServletComponents.put(uri, clazz.getName());  
+                    }  
+                }  
+                if (webFilterAnno != null) {  
+                    String[] uris = webFilterAnno.value();  
+                    for (String uri : uris) {  
+                        Set<String> uriSet = webFilterComponents.getOrDefault(uri, new HashSet<>());  
+                        uriSet.add(clazz.getName());  
+                        webFilterComponents.put(uri,uriSet);  
+                    }  
+                }  
+                if (webListenerAnno != null) {  
+                    webListenerComponents.add(clazz.getName());  
+                }  
+            }  
+        }  
+    }  
+}
+```
 ### 定义`FilterManager`接口并实现`FilterManagerImpl`实现类
 
+这里类似 `ServletManager`
+
+```java
+public interface FilterManager {
+	//有可能是多个
+    List<Filter> getSpecifedFilters(String uri);  
+    Set<String> getAllFilterUri();  
+}
+```
+
+```java
+public class FilterManagerImpl implements FilterManager{  
+    private ComponentScanner componentScanner;  
+    private FilterManagerImpl(){}  
+  
+    private static class FilterManangerImplHolder{  
+        static FilterManagerImpl instance = new FilterManagerImpl();  
+    }  
+  
+    static FilterManager getInstance(ComponentScanner componentScanner){  
+        FilterManagerImpl impl = FilterManangerImplHolder.instance;  
+        impl.setComponentScanner(componentScanner);  
+        return impl;  
+    }  
+  
+  
+  
+    private Map<String,Filter> filterDepot = new HashMap<>();  
+  
+    private Filter getSpecifedFilter(String clazzName) {  
+        Filter ret = null;  
+        try {  
+            if (!filterDepot.containsKey(clazzName)) {  
+                Class<?> clazz = Class.forName(clazzName);  
+                Filter instance = (Filter)clazz.newInstance();  
+                filterDepot.put(clazzName,instance);  
+            }  
+            ret = filterDepot.get(clazzName);  
+        } catch (ClassNotFoundException e) {  
+            throw new RuntimeException(e);  
+        } catch (InstantiationException e) {  
+            throw new RuntimeException(e);  
+        } catch (IllegalAccessException e) {  
+            throw new RuntimeException(e);  
+        }  
+  
+        return ret;  
+    }  
+  
+    @Override  
+    public List<Filter> getSpecifedFilters(String uri) {  
+  
+        List<Filter> ret = new ArrayList<>();  
+        List<String> matchingFilterUri = FilterUtils.getMatchingFilterUri(uri,this.getAllFilterUri());  
+  
+        Map<String, Set<String>> webFilterComponents = componentScanner.getWebFilterComponents();  
+  
+        Optional<Set<String>> clazzNameSet = matchingFilterUri.stream()  
+                .map(new Function<String, Set<String>>() {  
+                    @Override  
+                    public Set<String> apply(String s) {  
+                        return webFilterComponents.get(s);  
+                    }  
+                })  
+                .reduce(new BinaryOperator<Set<String>>() {  
+                    @Override  
+                    public Set<String> apply(Set<String> s1, Set<String> s2) {  
+                        s1.addAll(s2);  
+                        return s1;  
+                    }  
+                });  
+  
+  
+        clazzNameSet.orElse(new HashSet<>()).forEach(clzName->{  
+            ret.add(this.getSpecifedFilter(clzName));  
+        });  
+  
+        return ret;  
+    }  
+  
+    @Override  
+    public Set<String> getAllFilterUri() {  
+        return componentScanner.getWebFilterComponents().keySet();  
+    }  
+  
+  
+    public ComponentScanner getComponentScanner() {  
+        return componentScanner;  
+    }  
+  
+    public void setComponentScanner(ComponentScanner componentScanner) {  
+        this.componentScanner = componentScanner;  
+    }  
+}
+```
+
+## 实现`Filter`的链式调用
+
+### 引入`Chain of Responsibility`责任链模式
+
+使用责任链，就需要像链表一样串起来，那么首先定义一个节点（结构体）
+
+```java
+public class FilterNode{
+	Filter filter;
+	FilterNode next;
+
+	public boolean exec(MTRequest request, MTResponse response) throws UnsupportedEncodingException {  
+	    return filter.doFilter(request,response);  
+	}
+	/////getter,setter
+}
+```
+
+然后 用Java 封装的思想，我们用一个类去处理组装节点
+
+![](https://s2.loli.net/2023/11/06/iQ3ym9rHYKpGOSg.png)
+
+```java
+public interface Chain {  
+    void start(MTRequest request, MTResponse response);  
+}
+
+public interface FilterChain extends Chain{  
+	//头插法
+    void addFirst(List<Filter> filters);  
+	//尾插法
+    void addLast(List<Filter> filters);  
+}
+
+```
 
 
-## 实现Filter的链式调用
+`FilterChainImpl`实现类，负责去组装 `Filter` 责任链，要注意的是，它最终的目的是 `Servlet`
+所以我们需要持有一个 `targetServlet` 对象，在 `Filter` 走完后去调用这个 `Servlet`
 
-### 引入Chain of Responsibility责任链模式
+```java
+public class FilterChainImpl implements FilterChain {  
+	//哨兵节点
+    private FilterNode head = new FilterNode(); //soldier  
+    private FilterNode tail;  
+	//目标Servlet  
+    private Servlet targetServlet;  
+  
+    private FilterChainImpl(Servlet targetServlet) {  
+        this.targetServlet = targetServlet;  
+        tail = head;  
+    }  
+  
+    public static FilterChain createFilterChain(Servlet targetServlet,List<Filter> filters){  
+        FilterChainImpl filterChain = new FilterChainImpl(targetServlet);  
+        filterChain.addLast(filters);  
+        return filterChain;  
+    }  
+  
+    @Override  
+    public void addFirst(List<Filter> filters) {  
+        FilterNode pre = head.getNext();  
+        for (Filter filter : filters) {  
+            FilterNode filterNode = new FilterNode();  
+            filterNode.setFilter(filter);  
+            filterNode.setNext(pre);  
+            pre = filterNode;  
+        }  
+  
+        head.setNext(pre);  
+    }  
+  
+    @Override  
+    public void addLast(List<Filter> filters) {  
+        for (Filter filter : filters) {  
+            FilterNode filterNode = new FilterNode();  
+            filterNode.setFilter(filter);  
+  
+            tail.setNext(filterNode);  
+            tail = filterNode;  
+        }  
+  
+    }  
+	//启动责任链
+    @Override  
+    public void start(MTRequest request, MTResponse response) {  
+  
+        FilterNode traveler = head.getNext();  
+        try {  
+            while (traveler != null && traveler.exec(request, response)) {  
+                traveler=traveler.next;  
+            }  
+			//最后去调用 servlet	  
+            targetServlet.service(request,response);  
+  
+        } catch (UnsupportedEncodingException e) {  
+            throw new RuntimeException(e);  
+        }  
+  
+  
+    }  
+}
+```
 
+这里实现的启动 责任链 并不是 `Tomcat` 中的实现模式，
+
+从方法栈角度来看，这里是来一个方法，执行完，然后出栈，执行下一个。
+
+而`Tomcat` 中 
+
+```java
+@Override  
+public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain) throws IOException, ServletException {  
+	  
+	System.out.println("filter before"); 
+    
+    chain.doFilter(request, response);  
+  
+    System.out.println("filter after");
+```
+
+他是 以 `chain.doFilter(request, response);  `  请求过来执行这句代码上方的代码
+请求返回的时候去执行这句代码下方的代码
+
+从方法栈角度来看，方法栈是没有出栈的，类似递归，最后递归回来。
+
+todo 这里迭代修改实现模式
+
+---
 ### Filter的匹配算法
 
-### 引入Builder建造者模式去创建责任链
+这里用了一个 工具类，   todo 策略模式改造
 
-### 触发责任链的时机
+请求的路径： `/hello/a/b`  
+目前有的Filter
+```
+/hello/a/b/*  
+/hello/a/b  
+/hello/a/*  
+/hello/b  
+/*
+```
 
-for testing
+那么只时候要执行，`/hello/a/b/*` ，`/hello/a/b`，`/hello/a/* `，`/*`
+
+```java
+public class FilterUtils {  
+    private FilterUtils(){}  
+	public static List<String> getMatchingFilterUri(String uri, Set<String> allFilterUri){  
+  
+        List<String> ret = new ArrayList<>();  
+        String matcher = uri;  
+        /*  
+		uri 的路径递减进行 Filter 匹配  
+		/hello/a/b -> /hello/a/b/* ? , /hello/a/b ?  
+		/hello/a   -> /hello/a/* ?, /hello/a ?  
+		/hello     -> /hello/* ?, /hello ?  
+		/          -> /* ?   
+		 */
+        while(!"".equals(matcher)){  
+            if(allFilterUri.contains(matcher+"/*")){  
+                ret.add(matcher+"/*");  
+            }  
+            if(allFilterUri.contains(matcher)){  
+                ret.add(matcher);  
+            }  
+            matcher = matcher.substring(0,matcher.lastIndexOf("/"));  
+        }  
+  
+        if(allFilterUri.contains("/*")){  
+            ret.add("/*");  
+        }  
+        return ret;  
+    }  
+}
+```
+
 
 ## 测试Filter模块功能
 
+```java
+@WebFilter("/*")  
+public class FirstFilter implements Filter {  
+  
+    @Override  
+    public boolean doFilter(MTRequest request, MTResponse response) throws UnsupportedEncodingException {  
+        response.write("pass filter /*");  
+        return true;  
+    }  
+}
+```
+
+编写多个 `Filter`
+
+![](https://s2.loli.net/2023/11/07/dyheO3H9VDPAtfq.png)
+
+
+这时候 发现报错
+
+![](https://s2.loli.net/2023/11/07/z7HWntUwQmNSy6A.png)
+
+
+这个问题是由于 我们自定义 `Filter ` 方法 `doFilter` 中的 `response.write("pass filter /*");`
+
+造成的，因为 `response.write` 方法出现问题
+
+前面的实现在 `write` 方法里面 是会去生成一个 `HTTP` 响应体，然后通过 通道写回，此时浏览器就收到了这个响应体，那么默认此次 `HTTP` 会话是结束了。所以后面 在执行 `write` 方法的话，就会报这个错误
+
+todo
+
+这里暂时的解决方法是，先 默认在 `Servlet` 中 要返回的信息是最终要返回的信息，
+然后在 `Filter` 中 如果写信息，那就先拼接着。最终在 `Servlet` 中调用 `writeAndFlush`
+
+```java
+public class HttpMTResponse implements MTResponse{  
+    private ChannelHandlerContext ctx;  
+  
+    public HttpMTResponse(ChannelHandlerContext ctx) {  
+        this.ctx = ctx;  
+    }  
+  
+  
+    private StringBuilder contents = new StringBuilder();  
+  
+    @Override  
+    public void write(String content)  {  
+        contents.append(content).append(System.lineSeparator());  
+    }  
+  
+    @Override  
+    public void writeAndFlush(String content) throws UnsupportedEncodingException {  
+        this.write(content);  
+        DefaultFullHttpResponse response =  
+                new DefaultFullHttpResponse(  
+                        HttpVersion.HTTP_1_1,  
+                        HttpResponseStatus.OK,  
+                        Unpooled.copiedBuffer(contents.toString().getBytes("UTF-8"))  
+                );  
+  
+        HttpHeaders headers = response.headers();  
+        headers.set(HttpHeaderNames.CONTENT_TYPE,"text/plain;charset=utf-8");  
+        headers.set(HttpHeaderNames.CONTENT_LENGTH,response.content().readableBytes());  
+  
+        ctx.writeAndFlush(response);  
+    }  
+}
+```
+
+---
+
+![](https://s2.loli.net/2023/11/07/VKFAEHmjDwb4Scf.png)
+
+
+![](https://s2.loli.net/2023/11/07/R1647QzMGLdvnUE.png)
+
+## 此时的时序图
+
+![](https://s2.loli.net/2023/11/07/keUgIpHJv53YixK.png)
+
+
 # 实现Listener功能
 
+[模拟这些Listener](https://docs.oracle.com/javaee/7/tutorial/servlets002.htm#BNAFI)
+
+![](https://s2.loli.net/2023/11/07/xuiQKzRZVSgwdlb.png)
+
+Listener 理论部分，待补充
 ## 统一Listener的行为
 
 ### 定义三类六种Listener
 
+#### Web Context Listener
+
+```java
+public interface ServletContextListener {  
+    void contextInitialized(ServletContextEvent sce);  
+}
+
+public interface ServletContextAttributeListener{  
+    void attributeAdded(ServletContextAttributeEvent scae);  
+}
+
+```
+
+暂时只实现 监听 在 `ServletContext` 初始化后，以及往 `ServletContext` 中添加元素时  去执行相应的逻辑
+
+
+#### Request Listener
+
+```java
+public interface ServletRequestListener {  
+    void requestInitialized();  
+}
+
+public interface ServletRequestAttributeListener {  
+    void requestAttributeAdded(ServletRequestAttributeEvent srae);  
+}
+
+```
+
+跟上面类似
+
+
+#### Session Listener
+
+待补充
+
+
 ### 定义Listener对应的Event事件
+
+
+#### Web Context Event
+
+Event 包含了触发了 上面事件发生时机时的上下文，可以提供给开发者。
+
+`ServletContextEvent` 就简单的 给个 `ServletContext` 本身
+
+```java
+public class ServletContextEvent {  
+    private Object source;
+	////getter ,setter
+}
+```
+
+`ServletContextAttributeEvent` 包含添加元素的 键值对
+
+```java
+public class ServletContextAttributeEvent {  
+    private String key;  
+    private Object value;
+    
+	////getter , setter
+}
+```
+
+#### Request Event
+
+待补充
+
+
+#### Session Event
+
+待补充
 
 ## 管理用户定义的Listener
 
 ### 定义@WebListener注解
 
+因为前面有了 `ComponentScanner` ，所以这里我们定义一个注解，然后 `ComponentScanner` 就会帮我们扫描路径下面的 所有 `Listener` 
+
+```java
+@Retention(RetentionPolicy.RUNTIME)  
+@Target(ElementType.TYPE)  
+public @interface WebListener {  
+}
+```
+
 ### 重写ComponentProvider接口使其支持Listener
+
+```java
+//...获取Class文件
+WebListener webListenerAnno = clazz.getAnnotation(WebListener.class);
+//...
+if (webListenerAnno != null) {  
+    webListenerComponents.add(clazz.getName());  
+}
+```
+
+
+## 引入观察者模式实现通知者 `Notifier` 角色
+
+观察者模式，就是比如说 A要监听B的一个动静，A就在B处设置一个岗哨，B触发了这个动作，那么这个岗哨就去通知A
+
+代码层面上看，就是A在B处设置一个回调函数，这里就是上面的 `xxxListener` 接口方法，只不过在Java中 B 处 肯定是个类，然后B触发了动作后 去调用 这些个接口方法。
+
+然后这里有好多个 `Listener` ，大家都有通知的需求，那么可以抽象出来一个 `Notifier` 的角色
+
+让这个角色去做统一的 通知动作
+### Notifier 接口定义
+因为有好多种 `Listener` 类型，所以需要传入一个 类型参数
+```java
+public interface Notifier {  
+    void notifyListeners(Class<?> listener ,Event event);  
+}
+```
+
+### Notifier 实现类
+
+主要的点就是
+
+```java
+public class NotifierImpl implements Notifier{  
+  
+    //web context  
+    private List<ServletContextListener> servletContextListenersList;  
+    private List<ServletContextAttributeListener> servletContextAttributeListenerList;  
+  
+    //request  
+    private List<ServletRequestAttributeListener> servletRequestAttributeListenerList;  
+  
+    //todo 添加其他的 listener  
+  
+    public NotifierImpl(List<String> webListeners) {  
+        init(webListeners);  
+    }  
+  
+    private void init(List<String> webListeners) {  
+  
+        webListeners.forEach(listenerClazzName->{  
+            try {  
+                Class<?> clazz = Class.forName(listenerClazzName);  
+                //web context  
+                if (ServletContextListener.class.isAssignableFrom(clazz)) {  
+                    getServletContextListenersList()  
+                            .add((ServletContextListener) clazz.newInstance());  
+                }  
+                if(ServletContextAttributeListener.class.isAssignableFrom(clazz)){  
+                    getServletContextAttributeListenerList()  
+                            .add((ServletContextAttributeListener) clazz.newInstance());  
+                }  
+  
+                // request  
+                if(ServletRequestAttributeListener.class.isAssignableFrom(clazz)){  
+                    getServletRequestAttributeListenerList()  
+                            .add((ServletRequestAttributeListener) clazz.newInstance());  
+                }  
+  
+                // session  
+                // todo 增加其他类型的 Listener  
+  
+  
+            } catch (ClassNotFoundException e) {  
+                throw new RuntimeException(e);  
+            } catch (InstantiationException e) {  
+                throw new RuntimeException(e);  
+            } catch (IllegalAccessException e) {  
+                throw new RuntimeException(e);  
+            }  
+  
+  
+        });  
+    }  
+  
+    @Override  
+    public void notifyListeners(Class<?> listener, Event event) {  
+        if(listener== ServletRequestAttributeListener.class){  
+            notifyServletRequestAttributeListeners(event);  
+        }  
+        if(listener == ServletContextAttributeListener.class){  
+            notifyServletContextAttributeListeners(event);  
+        }  
+        if(listener == ServletContextListener.class){  
+            notifyServletContextListeners(event);  
+        }  
+        
+  
+    }  
+  
+    private void notifyServletContextListeners(Event event) {  
+        new Thread(new Runnable() {  
+            @Override  
+            public void run() {  
+                getServletContextListenersList()  
+                        .forEach(listener -> {  
+                            listener.contextInitialized((ServletContextEvent) event);  
+                        });  
+            }  
+        }).start();  
+  
+    }  
+  
+    private void notifyServletContextAttributeListeners(Event event) {  
+        new Thread(new Runnable() {  
+            @Override  
+            public void run() {  
+                getServletContextAttributeListenerList().forEach(listener->{  
+                    listener.attributeAdded((ServletContextAttributeEvent) event);  
+                });  
+            }  
+        }).start();  
+    }  
+  
+    private void notifyServletRequestAttributeListeners(Event event) {  
+        new Thread(new Runnable() {  
+            @Override  
+            public void run() {  
+                getServletRequestAttributeListenerList().forEach(listener->{  
+                    listener.requestAttributeAdded((ServletRequestAttributeEvent) event);  
+                });  
+            }  
+        }).start();  
+    }  
+  
+  
+  
+  
+    ////getter,setter  
+  
+  
+    public List<ServletContextAttributeListener> getServletContextAttributeListenerList() {  
+        if(servletContextAttributeListenerList == null){  
+            servletContextAttributeListenerList = new ArrayList<>();  
+        }  
+        return servletContextAttributeListenerList;  
+    }  
+  
+    public List<ServletContextListener> getServletContextListenersList() {  
+        if(servletContextListenersList == null){  
+            servletRequestAttributeListenerList = new ArrayList<>();  
+        }  
+        return servletContextListenersList;  
+    }  
+  
+    public List<ServletRequestAttributeListener> getServletRequestAttributeListenerList() {  
+        if(servletRequestAttributeListenerList == null){  
+            servletRequestAttributeListenerList = new ArrayList<>();  
+        }  
+        return servletRequestAttributeListenerList;  
+    }  
+  
+}
+```
 
 ## 实现Web Context Listener功能
 
-### 实现ServletContext接口以及ApplicationContext实现类
+为了实现 `Web Context Listener` 功能，我们需要一个 `ServletContext`
 
-### 引入观察者模式实现Listener功能
+### 什么是 `ServletContext`
 
-### 实现ServletContextListener功能
+> Defines a set of methods that a servlet uses to communicate with its servlet container, for example, to get the MIME type of a file, dispatch requests, or write to a log file.
 
-#### 初始化时机
+一个 web 应用 全局只有一个 `ServletContext`
 
-### 实现ServletContextAttributeListener功能
+### 实现 `ServletContext` 接口
 
-#### 属性添加时机
+```java
+public interface ServletContext {  
+  
+    /**  
+     * 设置一个属性  
+     * @param name  
+     * @param obj  
+     */  
+    <T> void setAttribute(String name, T obj);  
+  
+    /**  
+     * 取一个属性  
+     * @param name  
+     * @return  
+     */     
+    Object getAttribute(String name);  
 
-## 实现Session Listener功能
+   
+}
+```
 
-### 实现Session接口以及MTSession实现类
+暂时先定义这些方法
 
-#### 设置cookie
 
-#### 定时任务去检测Session是否过期
+### 实现 `ApplicationContext`
 
-### 实现HttpSessionListener功能
+实现类其实就是需要用一个 `Map` 去保存这个属性的键值对
+而且他是一个单例
 
-#### Session的创建时机和销毁时机
+```java
+public class ApplicationContext implements ServletContext {  
 
-### 实现HttpSessionAttributeListener功能
+    //////--------  
+    private ApplicationContext() {  
+    }  
+  
+    private static class ApplicationContextHolder {  
+        static ApplicationContext instance = new ApplicationContext();  
+    }  
+  
+    public static ServletContext getInstance() {  
+        return ApplicationContextHolder.instance;  
+    }
 
-## 实现Request Listener功能
 
-### 实现ServletRequestListener功能
+	private Map<String, Object> attributeDepot;  
 
-#### Netty中添加一个Handler来表示初始化时机
+	@Override  
+	public <T> void setAttribute(String name, T obj) {  
+	    this.getAttributeDepot().put(name, obj);  
+	    ServletContextAttributeEvent event = new ServletContextAttributeEvent();  
+	    event.setName(name);  
+	    event.setValue(obj);  
+	    this.notifyContextAttributeListeners(event);  
+	}  
+	  
+	@Override  
+	public Object getAttribute(String name) {  
+	    return this.getAttributeDepot().get(name);  
+	}
+	//....
+}
+	
+```
+
+
+### 触发 `ServletContextListener` 的时机
+
+`ServletContextListener` 接口定义的行为是在 `Context` 初始化完成的时候，如果用户实现了一个 `Listener` 监听到这个事件，就会去执行
+
+那这样，其实我们在 `Context` 中维护一个 `Listener`的 `List`，开发者可以将自己的实现的 `Listener`注册到 `List` 中，然后在 `Context` 的构造方法完成后，遍历调用 `List` 中所有 `Listener`
+
+那么这个时机，自然是在这个 `ApplicationContext` 实例化的时候去 通知
+那就是在单例初始化的时候
+
+```java
+public class ApplicationContext implements ServletRegisterContext {  
+    //////--------  
+    private ApplicationContext() {  
+    }  
+  
+    private static ApplicationContext instance;  
+    
+    public static ServletContext getInstance(Notifier notifier) {  
+        if(instance == null){  
+            instance = new ApplicationContext();  
+            instance.setNotifiler(notifier);  
+            ServletContextEvent sce = new ServletContextEvent();  
+            sce.setSource(instance);  
+            sce.setName("servletcontext");  
+            //触发通知  
+            notifier.notifyListeners(ServletContextListener.class,sce);  
+  
+        }  
+        return instance;  
+    }
+```
+
+
+**触发通知，但是放在这里通知其实不合理 ,因为可以有其他的 ServletContext 实现  
+所以还是放在工厂里面更好感觉。**
+
+### 触发 `ServletContextAttributeListener` 的时机
+
+不用多说，自然是 调用  `setAttribute` 的时候
+```java
+@Override  
+public <T> void setAttribute(String name, T obj) {  
+    this.getAttributeDepot().put(name, obj);  
+    ServletContextAttributeEvent event = new ServletContextAttributeEvent();  
+    event.setName(name);  
+    event.setValue(obj);  
+	//触发通知
+    getNotifiler().notifyListeners(ServletContextAttributeListener.class,event);  
+}
+```
+
+
+## 实现 Request Listener 功能
+
+### 实现 `ServletRequestListener` 功能
+
+ 暂时在`ServletRequestListener`定义的是初始化时候的回调方法，
+
+那么 一个请求的 初始化是什么时候？
+
+**那么在我们 web框架里面，先暂时定为通过了 `HTTP` 解码后 定义为一个请求的初始化开始**
+
+在 Netty 中添加一个Handler来表示初始化时机
+
+```java
+public class MimicHttpInBoundHandler extends ChannelInboundHandlerAdapter {
+	private ServletContext servletContext;  
+	  
+	public MimicHttpInBoundHandler(ServletContext servletContext) {  
+	    this.servletContext = servletContext;  
+	}
+	
+		@Override  
+	public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {  
+	    HttpRequest req  = (HttpRequest) msg;  
+	  
+	    HttpMTRequest request = HttpRequestProxyFactory.createProxy(req,servletContext).createRequest();  
+	    Map<String,String> parameters = new HashMap<>();  
+	  
+	    this.parseParameters(req,parameters);  
+	    request.setParametersDepot(parameters);  
+	  
+	    ServletRequestEvent servletRequestEvent = new ServletRequestEvent();  
+	    //todo set属性  
+	  
+	    this.notifyRequestListener(servletRequestEvent);  
+	  
+	    super.channelRead(ctx, request);  
+	}
+
+
+	private void notifyRequestListener(ServletRequestEvent sre) {  
+	    Notifier notifier = (Notifier) servletContext.getAttribute("notifier");  
+	    notifier.notifyListeners(ServletRequestListener.class,sre);  
+	}
+```
 
 ### 实现ServletRequestAttributeListener功能
 
-#### 重写MTRequest以支持属性的添加
+#### 添加 `MTRequest` 接口方法 以支持属性的添加
+
+```java
+public interface MTRequest extends HttpRequest {  
+    ServletContext getServletContext();  
+    public Object getAttribute(String name);  
+  
+    public void setAttribute(String name, Object obj);  
+  
+  
+    Map<String,String> getParameters();  
+    String getParameter(String name);  
+}
+```
+
+因为我们的 请求在  `MimicHttpInBoundHandler` 进行加工处理，所以在这里，我们将请求，如果带参数的话，将它处理好
+```java
+private void parseParameters(HttpRequest req, Map<String, String> parameters) {  
+    String uri = req.uri();  
+    // 需要支持没有参数  
+    if(!uri.contains("?")) return;  
+  
+  
+    String parametersPart = uri.split("\\?")[1];  
+    // name=cy&password=123456  
+  
+    String[] paramParts = parametersPart.split("&");  
+  
+    Arrays.stream(paramParts).forEach(pairParam->{  
+        String[] ps = pairParam.split("=");  
+        parameters.put(ps[0],ps[1]);  
+    });  
+}
+```
+
+在 `HttpMTRequest` 中
+```java
+private Map<String,Object> attributeDepot = new HashMap<>();  
+  
+public Object getAttribute(String name){  
+    return attributeDepot.get(name);  
+}  
+  
+  
+public void setAttribute(String name, Object obj){  
+    attributeDepot.put(name,obj);  
+    ServletRequestAttributeEvent srae = new ServletRequestAttributeEvent(name, obj);  
+    context.getNotifiler().notifyListeners(ServletRequestAttributeListener.class,srae);  
+}
+```
 
 #### 此时反射在这里的副作用
 
+我们的 `HttpMTRequest` 是通过代理实现的，而之前是会将所有的方法代理给 `Netty` 的 `HttpRequest`
+在没有增加自定义方法之前是没有问题的。
+
+但是 因为我们给 `MTRequest` 接口 增加了方法，此时如果再代理给  `Netty` 的 `HttpRequest` 是不行的，
+因为他没有这个方法
+
+所以要修改一下，怎么办？
+
+其实就看调用的方法是不是 `HttpRequest` 中的，如果是，那么就转调，如果不是，那么就调用原来的方法
+
+```java
+public HttpMTRequest createRequest() {  
+    Enhancer enhancer = new Enhancer();  
+    enhancer.setSuperclass(HttpMTRequest.class);  
+    enhancer.setInterfaces(new Class[]{MTRequest.class});  
+    enhancer.setCallback(new MethodInterceptor() {  
+        @Override  
+        public Object intercept(Object obj, Method method, Object[] args, MethodProxy proxy) throws Throwable {  
+            Object result = null;  
+            try {  
+                Method method0 = httpRequest.getClass().getMethod(method.getName(), method.getParameterTypes());  
+                method0.setAccessible(true);  
+                result = method0.invoke(httpRequest, args);  
+            }catch (NoSuchMethodException e){  
+	            //如果不是 HttpRequest 中的方法，那么就是自己定义的方法  
+				//此时就 调用 原来的方法就可以了
+                result = proxy.invokeSuper(obj,args);  
+            }  
+  
+            return result;  
+        }  
+    });  
+  
+    //调用有参构造函数  
+    return (HttpMTRequest) enhancer.create(new Class[]{ServletContext.class},new Object[]{servletContext});  
+}
+```
+
+## 实现Session Listener功能 - TODO
+
+### 实现Session接口以及MTSession实现类
+
+todo
+
+#### 设置cookie
+todo
+#### 定时任务去检测Session是否过期
+todo
+### 实现HttpSessionListener功能
+todo
+#### Session的创建时机和销毁时机
+todo
+### 实现HttpSessionAttributeListener功能
+todo
 ## 测试Listener模块功能
 
 ### Web Context Listener的测试
