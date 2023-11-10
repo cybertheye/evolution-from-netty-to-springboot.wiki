@@ -87,7 +87,7 @@ public class DefaultMimicTomcatChannelHandler extends ChannelInboundHandlerAdapt
 
 访问，看看能不能打印出来
 
-结果是抱错
+结果是报错
 ```
 io.netty.buffer.PooledUnsafeDirectByteBuf cannot be cast to io.netty.handler.codec.http.HttpRequest
 ```
@@ -242,12 +242,9 @@ public class HttpMTResponse{
                         HttpResponseStatus.OK,  
                         Unpooled.copiedBuffer(contents.toString().getBytes("UTF-8"))  
                 );  
-  
         HttpHeaders headers = response.headers();  
         headers.set(HttpHeaderNames.CONTENT_TYPE,"text/plain;charset=utf-8");  
-		headers.set(HttpHeaderNames.CONTENT_LENGTH,response.content()
-			                                               .readableBytes());  
-  
+	headers.set(HttpHeaderNames.CONTENT_LENGTH,response.content().readableBytes());  
         ctx.writeAndFlush(response);  
     }  
 }
