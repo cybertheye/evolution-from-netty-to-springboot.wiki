@@ -1,1 +1,1 @@
-1、spring framework整体认识，以及核心概念：https://app.yinxiang.com/fx/7349593f-441b-47f4-a9c7-be1ef9feee6b
+1、spring framework核心概念：https://app.yinxiang.com/fx/7349593f-441b-47f4-a9c7-be1ef9feee6b
